@@ -1,0 +1,16 @@
+{
+  "program": {
+    "program_id": "river",
+    "sample_rate": 8000,
+    "frame_samples": 1,
+    "readers": [
+      {"reader_id": "a", "microphone_id": "mic-a", "display_name": "甲"},
+      {"reader_id": "b", "microphone_id": "mic-b", "display_name": "乙"}
+    ]
+  },
+  "frames": [
+    {"frame_no": 1, "tracks": {"background": [80], "a": [70], "b": [30]}},
+    {"frame_no": 2, "tracks": {"background": [70], "a": [70], "b": [30]}}
+  ],
+  "headset_id": "H"
+}
