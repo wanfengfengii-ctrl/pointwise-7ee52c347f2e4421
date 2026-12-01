@@ -5,11 +5,25 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from delivery.ledger import DeliveryLedger
 from delivery.replay import UnknownDelivery, replay_audio
 from delivery.runtime import LiveRuntime, open_runtime
-from delivery.take import FrameNotReceived, take_audio
+from delivery.take import FrameNotReceived, delivery_to_dict, take_audio
 from headset.bind import bind_headset
 from headset.lookup import UnboundHeadset
 from headset.roster import InvalidBinding
 from headset.store import BindingStore
+from loopcheck.errors import (
+    DryVoiceOutOfRange,
+    LoopConflict,
+    LoopInvalid,
+    LoopNotFound,
+    LoopPending,
+    UntrustedArtifact,
+)
+from loopcheck.service import (
+    confirm_receipt,
+    ensure_frame_takeable,
+    open_loop_check,
+    submit_capture,
+)
 from production.seal import require_frame_no
 from production.source import SourceConflict, SourceOffline
 from receipt.accept import accept_frame
@@ -20,7 +34,8 @@ from show.roster import require_identifier
 from show.store import ProgramStore, UnknownProgram
 
 
-ROUTES = {'/program', '/seal', '/accept', '/bind', '/audio', '/replay'}
+ROUTES = {'/program', '/seal', '/accept', '/bind', '/audio', '/replay',
+          '/loop-check/open', '/loop-check/capture', '/loop-check/confirm'}
 ERRORS = {
     ProgramConflict: (409, 'PROGRAM_CONFLICT'),
     UnknownProgram: (404, 'PROGRAM_NOT_FOUND'),
@@ -32,6 +47,11 @@ ERRORS = {
     FrameNotReceived: (404, 'FRAME_NOT_RECEIVED'),
     UnboundHeadset: (404, 'HEADSET_UNBOUND'),
     UnknownDelivery: (404, 'DELIVERY_NOT_FOUND'),
+    LoopInvalid: (400, 'INVALID_REQUEST'),
+    UntrustedArtifact: (409, 'UNTRUSTED_ARTIFACT'),
+    LoopConflict: (409, 'LOOP_CONFLICT'),
+    DryVoiceOutOfRange: (409, 'DRY_VOICE_OUT_OF_RANGE'),
+    LoopNotFound: (404, 'LOOP_NOT_FOUND'),
 }
 
 
@@ -78,6 +98,12 @@ class LiveRequestHandler(BaseHTTPRequestHandler):
 
     def _dispatch(self, db, payload: dict) -> dict:
         programs = ProgramStore(db)
+        if self.path == '/loop-check/open':
+            return open_loop_check(db, payload)
+        if self.path == '/loop-check/capture':
+            return submit_capture(db, payload)
+        if self.path == '/loop-check/confirm':
+            return confirm_receipt(db, payload)
         if self.path == '/program':
             return publish_program(programs, payload).to_dict()
         if self.path == '/replay':
@@ -85,7 +111,7 @@ class LiveRequestHandler(BaseHTTPRequestHandler):
             delivery_id = payload['delivery_id']
             if type(delivery_id) is not int or delivery_id <= 0:
                 raise ValueError('delivery_id must be a positive integer')
-            return replay_audio(DeliveryLedger(db), delivery_id).to_dict()
+            return delivery_to_dict(db, replay_audio(DeliveryLedger(db), delivery_id))
         program_id = require_identifier(payload.get('program_id'), 'program_id')
         if self.path == '/bind':
             _require_fields(payload, {'program_id', 'headset_id', 'reader_id'})
@@ -101,12 +127,13 @@ class LiveRequestHandler(BaseHTTPRequestHandler):
             return {'program_id': program_id, 'frame_no': frame_no, 'packet': encode_envelope(frame)}
         if self.path == '/accept':
             _require_fields(payload, {'program_id', 'frame_no', 'packet'})
+            ensure_frame_takeable(db, program_id, frame_no)
             return accept_frame(programs, ReceiptCatalog(db), program_id, frame_no, payload['packet']).identity()
         _require_fields(payload, {'program_id', 'frame_no'}, {'headset_id'})
         headset_id = None
         if 'headset_id' in payload:
             headset_id = require_identifier(payload['headset_id'], 'headset_id')
-        return take_audio(db, program_id, frame_no, headset_id).to_dict()
+        return delivery_to_dict(db, take_audio(db, program_id, frame_no, headset_id))
 
     def do_GET(self) -> None:
         if self.path == '/health':
@@ -122,6 +149,15 @@ class LiveRequestHandler(BaseHTTPRequestHandler):
             payload = self._read_body()
             with self.server.runtime.connection() as db:
                 result = self._dispatch(db, payload)
+        except LoopPending as pending:
+            if self.path == '/accept':
+                self._reply(409, {'error': 'LOOP_PENDING',
+                                  'message': 'the target frame is awaiting loop-check materials',
+                                  'loop_id': pending.loop_id,
+                                  'missing': pending.missing})
+            else:
+                self._reply(202, {'loop_id': pending.loop_id, 'missing': pending.missing})
+            return
         except (ValueError, LookupError, SourceOffline) as exc:
             failure = ERRORS.get(type(exc))
             if failure is None and isinstance(exc, ValueError):

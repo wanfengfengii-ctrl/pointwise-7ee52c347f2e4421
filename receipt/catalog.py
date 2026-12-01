@@ -71,3 +71,18 @@ class ReceiptCatalog:
             return None
         receipt_order, packet = row
         return AcceptedFrame(decode_envelope(packet).frame, receipt_order)
+
+    def insert_new(self, verified: VerifiedFrame) -> AcceptedFrame:
+        """Insert a not-yet-received frame inside the caller's open transaction."""
+        frame = verified.frame
+        key = frame.provenance
+        if self._row(key.program_id, key.frame_no) is not None:
+            raise ReceiptConflict('different material already accepted for this frame')
+        receipt_order = self.db.execute('''
+            SELECT COALESCE(MAX(receipt_order), 0) + 1 FROM receipts WHERE program_id = ?
+        ''', (key.program_id,)).fetchone()[0]
+        self.db.execute('''
+            INSERT INTO receipts (program_id, frame_no, receipt_order, packet)
+            VALUES (?, ?, ?, ?)
+        ''', (key.program_id, str(key.frame_no), receipt_order, verified.canonical_packet))
+        return AcceptedFrame(frame, receipt_order)

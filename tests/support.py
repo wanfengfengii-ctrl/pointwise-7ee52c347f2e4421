@@ -7,6 +7,8 @@ from threading import Thread
 
 from delivery.http import serve_http
 from delivery.runtime import open_runtime
+from field.http import serve_field
+from field.runtime import open_field_runtime
 
 
 def program_definition(program_id='river', frame_samples=1, sample_rate=8000,

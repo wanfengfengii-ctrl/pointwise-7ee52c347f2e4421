@@ -5,6 +5,7 @@ from typing import Iterator
 
 from delivery.ledger import DeliveryLedger
 from headset.store import BindingStore
+from loopcheck.store import LoopCheckStore
 from production.source import SourceSession
 from receipt.catalog import ReceiptCatalog
 from show.store import ProgramStore
@@ -45,6 +46,7 @@ def open_runtime(database: str | Path) -> LiveRuntime:
                 ReceiptCatalog(db).initialize()
                 BindingStore(db).initialize()
                 DeliveryLedger(db).initialize()
+                LoopCheckStore(db).initialize()
     except BaseException:
         runtime.close()
         raise
